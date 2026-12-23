@@ -19,9 +19,34 @@ class ExpressionTests(unittest.TestCase):
             ("2x3x4", 24), ("2 x exp(1)", 2 * math.e), ("exp(0)", 1),
             ("pi x 2", 2 * math.pi), ("(1+2)X(3+4)", 21), ("2xpi", 2 * math.pi),
             ("pow(2, 4) % 3", 1), ("round(1.235, 2)", 1.24), ("cbrt(-8)", -2),
+            ("1e5", 1e5), ("2e-3", 2e-3), ("1e5 x 2e-3", 200.0),
+            ("0x10", 16), ("0XFF", 255), ("0x10 x 2", 32), ("2 x 0x10", 32),
+            ("0x10x2", 32), ("0 x 10", 0), ("0.0x2", 0.0),
+            ("2x-3", -6), ("2 x -3", -6), ("(2+3) x -4", -20),
+            ("pi x .5", 0.5 * math.pi), ("pi x -2", -2 * math.pi),
+            ("0 x -1", 0),
         ]:
             with self.subTest(expr=expr):
                 self.assertAlmostEqual(calc.evaluate_expression(expr), expected)
+
+    def test_normalize_multiplication_preserves_literals_and_names(self):
+        for raw, expected in [
+            ("0x10", "0x10"),
+            ("0XFF", "0XFF"),
+            ("0x+1", "0x+1"),
+            ("0x + 1", "0x + 1"),
+            ("1e5", "1e5"),
+            ("2e-3", "2e-3"),
+            ("exp(2)", "exp(2)"),
+            ("2x3", "2*3"),
+            ("(2+3)x4", "(2+3)*4"),
+            ("pi x 2", "pi*2"),
+            ("pi x .5", "pi*.5"),
+            ("0x10x2", "0x10*2"),
+            ("0 x 10", "0*10"),
+        ]:
+            with self.subTest(raw=raw):
+                self.assertEqual(calc.normalize_multiplication(raw), expected)
 
     def test_inverse_angles(self):
         with patch.object(calc, "angle_mode", "degrees"):
@@ -34,11 +59,24 @@ class ExpressionTests(unittest.TestCase):
     def test_rejected_expressions_leave_no_history(self):
         for expr in ("", "True", "sin", "factorial(-1)", "factorial(1.5)",
                      "factorial(1001)", "2^1001", "pow(2, -1001)", "100^800",
-                     "pow(2, 3, 5)", "round(2, ndigits=3)"):
+                     "pow(2, 3, 5)", "round(2, ndigits=3)", "0^-1",
+                     "1e309", "1e300 * 1e300", "(1e300 * 1e300) * 0",
+                     "2 + 3\n", "0x+1", "0x + 1"):
             with self.subTest(expr=expr):
                 self.assertIsNone(calc.evaluate_expression(expr))
         self.assertEqual(calc.calc_history, [])
         self.assertEqual(calc.evaluate_expression("factorial(5.0)"), 120)
+
+    def test_history_and_large_integer_evaluation(self):
+        self.assertEqual(calc.evaluate_expression("  2^3  "), 8)
+        self.assertEqual(calc.evaluate_expression("2 x 3"), 6)
+        big = calc.evaluate_expression("factorial(1000) * factorial(1000)")
+        self.assertEqual(big, math.factorial(1000) * math.factorial(1000))
+        self.assertEqual(calc.calc_history, [
+            "2^3 = 8",
+            "2 x 3 = 6",
+            "factorial(1000) * factorial(1000) = 1.619155e+5135",
+        ])
 
     def test_preserves_complexity_limits(self):
         for option in ({"max_depth": 2}, {"max_nodes": 3}):
@@ -51,3 +89,65 @@ class ExpressionTests(unittest.TestCase):
         for mode in ("1", "6", "7", "8"):
             with patch("builtins.input", side_effect=EOFError):
                 self.assertTrue(calc.handle_command(mode))
+
+    def test_case_insensitive_commands_and_safe_clear(self):
+        with patch.object(calc, "angle_mode", "radians"), patch.object(calc, "sci_mode", False):
+            self.assertTrue(calc.handle_command("M"))
+            self.assertEqual(calc.angle_mode, "degrees")
+            self.assertTrue(calc.handle_command("S"))
+            self.assertTrue(calc.sci_mode)
+            calc.calc_history.append("1 + 1 = 2")
+            self.assertTrue(calc.handle_command("H"))
+            self.assertTrue(calc.handle_command("C"))
+            self.assertEqual(calc.calc_history, [])
+            with patch("builtins.input", return_value="BACK"):
+                self.assertTrue(calc.handle_command("6"))
+            with patch.object(calc, "clear_screen") as mock_clear:
+                self.assertTrue(calc.handle_command("CL"))
+                mock_clear.assert_called_once()
+            self.assertFalse(calc.handle_command("X"))
+
+    def test_banner_matches_angle_mode(self):
+        with patch.object(calc, "angle_mode", "radians"):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                calc.print_banner()
+            self.assertIn("sin(pi/2)", buf.getvalue())
+            self.assertNotIn("sin(90)", buf.getvalue())
+        with patch.object(calc, "angle_mode", "degrees"):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                calc.print_banner()
+            self.assertIn("sin(90)", buf.getvalue())
+
+    def test_get_input_and_basic_operation_guards(self):
+        for raw in ("nan", "inf", "-inf"):
+            with patch("builtins.input", side_effect=[raw, "1"]):
+                self.assertEqual(calc.get_input(), (None, None))
+            with patch("builtins.input", side_effect=["1", raw]):
+                self.assertEqual(calc.get_input(), (None, None))
+
+        calc.basic_operation("*", 1e300, 1e300, lambda: 1e300 * 1e300)
+        self.assertEqual(calc.calc_history, [])
+
+        with patch.object(calc, "format_result", wraps=calc.format_result) as mock_fmt:
+            calc.basic_operation("+", 2.0, 3.0, lambda: 5.0)
+            mock_fmt.assert_called_once_with(5.0)
+        self.assertEqual(calc.calc_history, ["2.0 + 3.0 = 5"])
+
+    def test_clear_screen_avoids_os_system_when_non_tty(self):
+        with patch("sys.stdout.isatty", return_value=False), patch("os.system") as mock_sys:
+            calc.clear_screen()
+            mock_sys.assert_not_called()
+
+        buf = io.StringIO()
+        with patch("os.name", "posix"), patch.object(buf, "isatty", return_value=True), redirect_stdout(buf):
+            calc.clear_screen()
+        self.assertEqual(buf.getvalue(), "\033[2J\033[H")
+
+        with patch("os.name", "nt"), patch("sys.stdout.isatty", return_value=True), patch("subprocess.run") as mock_run:
+            calc.clear_screen()
+            mock_run.assert_called_once_with(["cmd", "/c", "cls"], check=False)
+
+    def test_safe_eval_strips_leading_whitespace(self):
+        self.assertEqual(calc.safe_eval("  2 + 3  ", {}), 5)

@@ -20,7 +20,7 @@ Examples:
 ```text
 3 + 5 * 2
 sqrt(16) + 2^3
-sin(90)
+sin(pi/2)
 log10(1000)
 pi * 2
 2 x exp(1)
@@ -28,7 +28,7 @@ pow(2, 3) % 5
 (sqrt(16) + 2^3) / factorial(3)
 ```
 
-`^` is converted to Python exponentiation for expression evaluation, and `x` is accepted as a multiplication symbol.
+`^` is converted to Python exponentiation for expression evaluation, and `x` is accepted as a multiplication symbol (hex literals like `0x10` are preserved). Trigonometric functions default to radians; use `m` to toggle degrees for inputs like `sin(90)`.
 
 ## Safety and validation
 
@@ -39,7 +39,7 @@ The evaluator enforces these limits.
 - Maximum expression length: `500` characters
 - Maximum AST node count: `200`
 - Maximum AST nesting depth: `50`
-- Numeric constants only
+- Finite numeric constants only (booleans, complex literals, `nan`, and `inf` are rejected)
 - Named functions/constants must come from the allowlist
 - Function calls are limited to positional arguments and at most two arguments
 - Factorials accept whole numbers from 0 to 1,000
@@ -58,6 +58,8 @@ python CalcPro.py
 ```
 
 ## Main commands
+
+Commands (and `back` inside sub-modes) are case-insensitive.
 
 | Command | Action |
 |---|---|
