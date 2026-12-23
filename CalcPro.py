@@ -7,6 +7,9 @@ import sys
 angle_mode = 'radians'
 sci_mode = False
 calc_history = []
+MAX_FACTORIAL = 1000
+MAX_EXPONENT = 1000
+MAX_POWER_DIGITS = 1000
 
 # Color constants
 GREEN = "\033[92m"
@@ -79,13 +82,24 @@ def get_input():
     except ValueError:
         print(f"{RED}# Invalid input. Please enter numeric values!{RESET}")
         return None, None
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return None, None
 
 def wrap_trig(fn):
     """Wrap trigonometric functions to handle degree/radian mode."""
     return lambda x: fn(math.radians(x)) if angle_mode == 'degrees' else fn(x)
 
+def wrap_inv_trig(fn):
+    """Wrap inverse trigonometric functions to return degrees or radians."""
+    return lambda x: math.degrees(fn(x)) if angle_mode == 'degrees' else fn(x)
+
 def format_result(value):
     """Format result based on scientific notation setting."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, complex)):
+        raise ValueError(f"Expression did not evaluate to a number (got {type(value).__name__}).")
+    if isinstance(value, complex):
+        return str(value)
     if sci_mode:
         return f"{value:.6e}"
     elif isinstance(value, float) and value.is_integer():
@@ -105,110 +119,151 @@ def is_parentheses_balanced(expr):
     return not stack
 
 def factorial(n):
-    """Calculate factorial of n."""
-    if n < 0:
-        raise ValueError("# Factorial not defined for negative numbers!")
-    return math.factorial(int(n))
+    """Calculate factorial of n with safety bounds."""
+    if isinstance(n, bool) or not isinstance(n, (int, float)):
+        raise ValueError("# Factorial requires a numeric argument!")
+    if n < 0 or (isinstance(n, float) and not n.is_integer()):
+        raise ValueError("# Factorial is only defined for non-negative integers!")
+    n_int = int(n)
+    if n_int > MAX_FACTORIAL:
+        raise ValueError(f"# Factorial input too large (max {MAX_FACTORIAL})!")
+    return math.factorial(n_int)
 
 def cbrt(x):
     """Calculate cube root of x."""
+    if hasattr(math, "cbrt"):
+        return math.cbrt(x)
     return x ** (1/3) if x >= 0 else -((-x) ** (1/3))
 
+def safe_pow(base, exp):
+    """Safely compute base ** exp with exponent and magnitude guards."""
+    if type(base) not in (int, float, complex) or type(exp) not in (int, float):
+        raise ValueError("Power requires numeric operands!")
+    if not -MAX_EXPONENT <= exp <= MAX_EXPONENT:
+        raise ValueError(f"Exponent magnitude too large (max {MAX_EXPONENT})!")
+    if abs(base) > 1 and exp > 0 and exp * math.log10(abs(base)) >= MAX_POWER_DIGITS:
+        raise OverflowError("Exponentiation result is too large!")
+    return base ** exp
+
+def normalize_multiplication(expr):
+    """Replace standalone multiplication 'x' without breaking function names like exp()."""
+    expr = re.sub(r'(?<=[0-9)])\s*[xX]\s*(?=[0-9a-zA-Z.(])', '*', expr)
+    expr = re.sub(r'(?<=\w|\))\s+[xX]\s+(?=[a-zA-Z0-9(])', '*', expr)
+    return expr
+
 def safe_eval(expr, allowed_names, max_depth=50, max_nodes=200):
-    """Evaluate a validated mathematical expression without changing process-global limits."""
+    """Safely evaluate basic mathematical expressions with custom function support."""
     import ast
+    import operator
 
     if len(expr) > 500:
         raise ValueError("Expression is too long.")
+    tree = ast.parse(expr, mode="eval")
+    if sum(1 for _ in ast.walk(tree)) > max_nodes:
+        raise ValueError("Expression is too complex.")
 
-    allowed_nodes = (
-        ast.Expression, ast.BinOp, ast.UnaryOp, ast.Load, ast.Call, ast.Name,
-        ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.Mod, ast.USub, ast.UAdd,
-        ast.FloorDiv, ast.Constant, ast.Num
-    )
+    bin_ops = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod,
+        ast.Pow: safe_pow,
+    }
+    unary_ops = {
+        ast.UAdd: operator.pos,
+        ast.USub: operator.neg,
+    }
 
-    class SafeEval(ast.NodeVisitor):
-        def __init__(self):
-            self.depth = 0
-            self.nodes = 0
-
-        def visit(self, node):
-            self.nodes += 1
-            if self.nodes > max_nodes:
-                raise ValueError("Expression is too complex.")
-            self.depth += 1
-            if self.depth > max_depth:
-                raise ValueError("Expression is too deeply nested.")
-            try:
-                if not isinstance(node, allowed_nodes):
-                    raise ValueError(f"Unsafe node: {type(node).__name__}")
-                return super().visit(node)
-            finally:
-                self.depth -= 1
-
-        def visit_Name(self, node):
+    def _eval(node, depth=0):
+        if depth >= max_depth:
+            raise ValueError("Expression is too deeply nested.")
+        if isinstance(node, ast.Expression):
+            return _eval(node.body, depth + 1)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
+                raise ValueError(f"Unsupported constant type: {type(node.value).__name__}")
+            return node.value
+        if isinstance(node, ast.Name):
             if node.id not in allowed_names:
                 raise NameError(f"Unknown function or constant: {node.id}")
-
-        def visit_Constant(self, node):
-            if not isinstance(node.value, (int, float)):
-                raise ValueError("Only numeric constants are allowed.")
-
-        def visit_Call(self, node):
+            return allowed_names[node.id]
+        if isinstance(node, ast.UnaryOp):
+            op_fn = unary_ops.get(type(node.op))
+            if op_fn is None:
+                raise ValueError(f"Unsafe operator: {type(node.op).__name__}")
+            return op_fn(_eval(node.operand, depth + 1))
+        if isinstance(node, ast.BinOp):
+            op_fn = bin_ops.get(type(node.op))
+            if op_fn is None:
+                raise ValueError(f"Unsafe operator: {type(node.op).__name__}")
+            left = _eval(node.left, depth + 1)
+            right = _eval(node.right, depth + 1)
+            return op_fn(left, right)
+        if isinstance(node, ast.Call):
             if not isinstance(node.func, ast.Name) or node.func.id not in allowed_names:
                 raise NameError(f"Unknown function: {getattr(node.func, 'id', None)}")
-            if len(node.args) > 2 or node.keywords:
-                raise ValueError("Only simple positional function arguments are allowed.")
-            self.generic_visit(node)
+            if node.keywords or len(node.args) > 2:
+                raise ValueError("Use at most two positional arguments.")
+            func = allowed_names[node.func.id]
+            if func is pow:
+                func = safe_pow
+            if not callable(func):
+                raise TypeError(f"'{node.func.id}' is not callable")
+            args = [_eval(arg, depth + 1) for arg in node.args]
+            return func(*args)
+        raise ValueError(f"Unsafe node: {type(node).__name__}")
 
-    tree = ast.parse(expr, mode="eval")
-    SafeEval().visit(tree)
-
-    return eval(
-        compile(tree, filename="<ast>", mode="eval"),
-        {"__builtins__": None},
-        allowed_names,
-    )
+    return _eval(tree)
 
 def evaluate_expression(expr):
     """Evaluate mathematical expression safely with extended functions."""
-    # Pre-process 'x' to '*' for validation
-    validation_expr = expr.replace('x', '*')
-    
-    # Tightened regex - only allow safe mathematical characters
-    if not re.match(r'^[0-9a-zA-Z+\-*/.^() ]*$', validation_expr):
+    if expr and len(expr) > 500:
+        print(f"{RED}# Error: Expression is too long.{RESET}")
+        return
+    if not expr or not expr.strip():
+        print(f"{RED}# Error: Empty expression!{RESET}")
+        return
+
+    # Pre-process standalone multiplication 'x' to '*' without corrupting identifiers like exp()
+    validation_expr = normalize_multiplication(expr)
+
+    # Tightened regex - only allow safe mathematical characters (including ',' and '%')
+    if not re.match(r'^[0-9a-zA-Z+\-*/.^(),% ]+$', validation_expr):
         print(f"{RED}# Error: Invalid characters in expression!{RESET}")
         return
-    
+
     if not is_parentheses_balanced(expr):
         print(f"{RED}# Error: Unmatched parentheses in expression!{RESET}")
         return
-    
+
     try:
         # Replace common operators
-        expr = expr.replace('x', '*').replace('^', '**')
-        
+        expr = validation_expr.replace('^', '**')
+
         # Extended allowed functions
         allowed_names = {
             # Basic math
-            "sqrt": math.sqrt, "pow": pow, "abs": abs,
+            "sqrt": math.sqrt, "pow": safe_pow, "abs": abs,
             "ceil": math.ceil, "floor": math.floor, "round": round,
             "factorial": factorial, "cbrt": cbrt,
             # Trigonometric functions
             "sin": wrap_trig(math.sin), "cos": wrap_trig(math.cos), "tan": wrap_trig(math.tan),
-            "asin": wrap_trig(math.asin), "acos": wrap_trig(math.acos), "atan": wrap_trig(math.atan),
+            "asin": wrap_inv_trig(math.asin), "acos": wrap_inv_trig(math.acos), "atan": wrap_inv_trig(math.atan),
             "sinh": math.sinh, "cosh": math.cosh, "tanh": math.tanh,
             # Logarithmic and exponential
             "log": math.log, "log10": math.log10, "log2": math.log2, "exp": math.exp,
             # Constants
             "pi": math.pi, "e": math.e
         }
-        
+
         result = safe_eval(expr, allowed_names)
         display = format_result(result)
         print(f"{GREEN}# Result: {display}{RESET}")
         calc_history.append(f"{expr} = {display}")
-    
+        return result
+
     except ZeroDivisionError:
         print(f"{RED}# Error: Cannot divide by zero!{RESET}")
     except ValueError as e:
@@ -221,6 +276,7 @@ def evaluate_expression(expr):
         print(f"{RED}# Error: Expression too complex (recursion depth exceeded)!{RESET}")
     except Exception as e:
         print(f"{RED}# Error: {e}{RESET}")
+    return None
 
 def basic_operation(op_name, a, b, operation):
     """Perform basic operation with formatting."""
@@ -269,12 +325,16 @@ def handle_command(cmd):
     elif cmd == '5': # Exponentiation
         a, b = get_input()
         if a is not None:
-            basic_operation('^', a, b, lambda: a ** b)
+            basic_operation('^', a, b, lambda: safe_pow(a, b))
     elif cmd == '6': # Basic Mode
         print(f"{CYAN}=== BASIC CALCULATOR MODE ==={RESET}")
         print("# Select operation: [1]+ [2]- [3]* [4]/ [5]^ [back] Return :")
         while True:
-            sub_cmd = input(f"{YELLOW}# Basic: {RESET}").strip()
+            try:
+                sub_cmd = input(f"{YELLOW}# Basic: {RESET}").strip()
+            except (KeyboardInterrupt, EOFError):
+                print()
+                break
             if sub_cmd == 'back':
                 break
             elif sub_cmd in ['1', '2', '3', '4', '5']:
@@ -285,7 +345,11 @@ def handle_command(cmd):
         print(f"{CYAN}=== EXPRESSION CALCULATOR MODE ==={RESET}")
         print("# Enter mathematical expressions (type 'back' to return):")
         while True:
-            expr = input(f"{YELLOW}Expression>> {RESET}").strip()
+            try:
+                expr = input(f"{YELLOW}Expression>> {RESET}").strip()
+            except (KeyboardInterrupt, EOFError):
+                print()
+                break
             if expr.lower() == 'back':
                 break
             evaluate_expression(expr)
@@ -293,7 +357,11 @@ def handle_command(cmd):
         print(f"{CYAN}=== SCIENTIFIC CALCULATOR MODE ==={RESET}")
         print("# Advanced functions available. Type '?' for help or 'back' to return:")
         while True:
-            expr = input(f"{YELLOW}Scientific>>> {RESET}").strip()
+            try:
+                expr = input(f"{YELLOW}Scientific>>> {RESET}").strip()
+            except (KeyboardInterrupt, EOFError):
+                print()
+                break
             if expr.lower() == 'back':
                 break
             elif expr == '?':
@@ -346,7 +414,7 @@ def main():
                 continue
             if not handle_command(cmd):
                 break
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, EOFError):
             print(f"\n{CYAN}# Exiting Calculator. Goodbye! :){RESET}")
             break
         except Exception as e:
