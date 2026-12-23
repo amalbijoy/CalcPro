@@ -1,6 +1,9 @@
-import re
+import ast
 import math
+import operator
 import os
+import re
+import subprocess
 import sys
 
 # Global configuration
@@ -32,7 +35,7 @@ suggestions = {
     "cosh": "cosh(x) — hyperbolic cosine",
     "tanh": "tanh(x) — hyperbolic tangent",
     "sqrt": "sqrt(x) — square root of x",
-    "cbrt": "cbrt(x) — cube root of x (x**(1/3))",
+    "cbrt": "cbrt(x) — cube root of x",
     "log": "log(x) — natural logarithm",
     "log10": "log10(x) — base-10 logarithm",
     "log2": "log2(x) — base-2 logarithm",
@@ -50,6 +53,7 @@ suggestions = {
 
 def print_banner():
     """Display the main calculator banner with options."""
+    trig_example = "sin(90)" if angle_mode == 'degrees' else "sin(pi/2)"
     print(f"""
 {YELLOW}█▀██████▀█▄▀▀█▀▀▀▀█▀▀▀▄▀█▀▀▄▀█▄▀▀▄▀█▀▀▄▀▀▄▀██▀██▀███████{RESET}
 {YELLOW}█▀███████████████▀▀██████████▄▀▀▄▀████████▄▄████████████{RESET}
@@ -69,15 +73,33 @@ def print_banner():
 {BLUE}# ADVANCED OPTIONS:{RESET}
 {CYAN}[h] History [c] Clear History [?] Help/Functions [m] Toggle Deg/Rad [s] Sci-Notation
 [cl] Clear Screen [demo] Demo Mode [x] Exit{RESET}
-{GREEN}# Expression Examples:{RESET} 3+5*2, 2^3, sqrt(16), sin(90), log(100), pi*2
+{GREEN}# Expression Examples:{RESET} 3+5*2, 2^3, sqrt(16), {trig_example}, log(100), pi*2
 {GREEN}Enter expressions directly or use numbered options above^^{RESET}
 """)
+
+def clear_screen():
+    """Clear the terminal screen without invoking an unnecessary shell."""
+    if not sys.stdout.isatty():
+        return
+    if os.name == 'nt':
+        try:
+            subprocess.run(['cmd', '/c', 'cls'], check=False)
+        except OSError:
+            pass
+    else:
+        print("\033[2J\033[H", end="", flush=True)
 
 def get_input():
     """Get two numbers from user with error handling."""
     try:
         a = float(input(f"{YELLOW}# Enter First Number: {RESET}"))
+        if not math.isfinite(a):
+            print(f"{RED}# Invalid input. Please enter finite numeric values!{RESET}")
+            return None, None
         b = float(input(f"{YELLOW}# Enter Second Number: {RESET}"))
+        if not math.isfinite(b):
+            print(f"{RED}# Invalid input. Please enter finite numeric values!{RESET}")
+            return None, None
         return a, b
     except ValueError:
         print(f"{RED}# Invalid input. Please enter numeric values!{RESET}")
@@ -94,18 +116,46 @@ def wrap_inv_trig(fn):
     """Wrap inverse trigonometric functions to return degrees or radians."""
     return lambda x: math.degrees(fn(x)) if angle_mode == 'degrees' else fn(x)
 
+def _format_large_int_sci(value):
+    """Format arbitrarily large integers in scientific notation without float/str limits."""
+    sign = "-" if value < 0 else ""
+    magnitude = abs(value)
+    log10_val = math.log10(magnitude)
+    exp = math.floor(log10_val)
+    mantissa = round(10 ** (log10_val - exp), 6)
+    if mantissa >= 10.0:
+        mantissa /= 10.0
+        exp += 1
+    elif mantissa < 1.0:
+        mantissa *= 10.0
+        exp -= 1
+    return f"{sign}{mantissa:.6f}e+{exp:02d}"
+
 def format_result(value):
     """Format result based on scientific notation setting."""
     if isinstance(value, bool) or not isinstance(value, (int, float, complex)):
         raise ValueError(f"Expression did not evaluate to a number (got {type(value).__name__}).")
     if isinstance(value, complex):
+        if not (math.isfinite(value.real) and math.isfinite(value.imag)):
+            raise ValueError("Result must be a finite number.")
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("Result must be a finite number.")
+        if sci_mode:
+            return f"{value:.6e}"
+        if value.is_integer():
+            return str(int(value))
         return str(value)
     if sci_mode:
-        return f"{value:.6e}"
-    elif isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    else:
+        try:
+            return f"{value:.6e}"
+        except OverflowError:
+            return _format_large_int_sci(value)
+    try:
         return str(value)
+    except ValueError:
+        return _format_large_int_sci(value)
 
 def is_parentheses_balanced(expr):
     """Check if parentheses are balanced in expression."""
@@ -122,6 +172,8 @@ def factorial(n):
     """Calculate factorial of n with safety bounds."""
     if isinstance(n, bool) or not isinstance(n, (int, float)):
         raise ValueError("# Factorial requires a numeric argument!")
+    if isinstance(n, float) and not math.isfinite(n):
+        raise ValueError("# Factorial requires a finite numeric argument!")
     if n < 0 or (isinstance(n, float) and not n.is_integer()):
         raise ValueError("# Factorial is only defined for non-negative integers!")
     n_int = int(n)
@@ -131,14 +183,25 @@ def factorial(n):
 
 def cbrt(x):
     """Calculate cube root of x."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        raise ValueError("cbrt requires a numeric argument!")
     if hasattr(math, "cbrt"):
         return math.cbrt(x)
     return x ** (1/3) if x >= 0 else -((-x) ** (1/3))
 
-def safe_pow(base, exp):
+def safe_pow(base, exp, mod=None):
     """Safely compute base ** exp with exponent and magnitude guards."""
+    if mod is not None:
+        raise ValueError("Three-argument pow() is not supported!")
     if type(base) not in (int, float, complex) or type(exp) not in (int, float):
         raise ValueError("Power requires numeric operands!")
+    if isinstance(base, complex):
+        if not (math.isfinite(base.real) and math.isfinite(base.imag)):
+            raise ValueError("Power base must be finite!")
+    elif isinstance(base, float) and not math.isfinite(base):
+        raise ValueError("Power base must be finite!")
+    if isinstance(exp, float) and not math.isfinite(exp):
+        raise ValueError("Power exponent must be finite!")
     if not -MAX_EXPONENT <= exp <= MAX_EXPONENT:
         raise ValueError(f"Exponent magnitude too large (max {MAX_EXPONENT})!")
     if abs(base) > 1 and exp > 0 and exp * math.log10(abs(base)) >= MAX_POWER_DIGITS:
@@ -146,19 +209,24 @@ def safe_pow(base, exp):
     return base ** exp
 
 def normalize_multiplication(expr):
-    """Replace standalone multiplication 'x' without breaking function names like exp()."""
-    expr = re.sub(r'(?<=[0-9)])\s*[xX]\s*(?=[0-9a-zA-Z.(])', '*', expr)
-    expr = re.sub(r'(?<=\w|\))\s+[xX]\s+(?=[a-zA-Z0-9(])', '*', expr)
-    return expr
+    """Replace standalone multiplication 'x' without breaking identifiers or hex literals."""
+    def _replace(match):
+        if match.group(1) is not None:
+            return match.group(1)
+        return "*"
+
+    pattern = (
+        r'((?<![0-9a-zA-Z_.])0[xX](?=[0-9a-fA-F+\-]|\s+[+\-]))'
+        r'|(?<=[0-9)])\s*[xX]\s*(?=[0-9a-zA-Z.(+\-])'
+        r'|(?<=[0-9a-zA-Z_)])\s+[xX]\s+(?=[a-zA-Z0-9.(+\-])'
+    )
+    return re.sub(pattern, _replace, expr)
 
 def safe_eval(expr, allowed_names, max_depth=50, max_nodes=200):
     """Safely evaluate basic mathematical expressions with custom function support."""
-    import ast
-    import operator
-
     if len(expr) > 500:
         raise ValueError("Expression is too long.")
-    tree = ast.parse(expr, mode="eval")
+    tree = ast.parse(expr.strip(), mode="eval")
     if sum(1 for _ in ast.walk(tree)) > max_nodes:
         raise ValueError("Expression is too complex.")
 
@@ -184,6 +252,8 @@ def safe_eval(expr, allowed_names, max_depth=50, max_nodes=200):
         if isinstance(node, ast.Constant):
             if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
                 raise ValueError(f"Unsupported constant type: {type(node.value).__name__}")
+            if isinstance(node.value, float) and not math.isfinite(node.value):
+                raise ValueError("Non-finite numeric constants are not allowed.")
             return node.value
         if isinstance(node, ast.Name):
             if node.id not in allowed_names:
@@ -226,21 +296,23 @@ def evaluate_expression(expr):
         print(f"{RED}# Error: Empty expression!{RESET}")
         return
 
-    # Pre-process standalone multiplication 'x' to '*' without corrupting identifiers like exp()
-    validation_expr = normalize_multiplication(expr)
-
     # Tightened regex - only allow safe mathematical characters (including ',' and '%')
-    if not re.match(r'^[0-9a-zA-Z+\-*/.^(),% ]+$', validation_expr):
+    if not re.fullmatch(r'[0-9a-zA-Z+\-*/.^(),% ]+', expr):
         print(f"{RED}# Error: Invalid characters in expression!{RESET}")
         return
 
-    if not is_parentheses_balanced(expr):
+    original_expr = expr.strip()
+
+    # Pre-process standalone multiplication 'x' to '*' without corrupting identifiers or hex literals
+    validation_expr = normalize_multiplication(original_expr)
+
+    if not is_parentheses_balanced(original_expr):
         print(f"{RED}# Error: Unmatched parentheses in expression!{RESET}")
         return
 
     try:
         # Replace common operators
-        expr = validation_expr.replace('^', '**')
+        parsed_expr = validation_expr.replace('^', '**')
 
         # Extended allowed functions
         allowed_names = {
@@ -258,10 +330,10 @@ def evaluate_expression(expr):
             "pi": math.pi, "e": math.e
         }
 
-        result = safe_eval(expr, allowed_names)
+        result = safe_eval(parsed_expr, allowed_names)
         display = format_result(result)
         print(f"{GREEN}# Result: {display}{RESET}")
-        calc_history.append(f"{expr} = {display}")
+        calc_history.append(f"{original_expr} = {display}")
         return result
 
     except ZeroDivisionError:
@@ -282,8 +354,9 @@ def basic_operation(op_name, a, b, operation):
     """Perform basic operation with formatting."""
     try:
         result = operation()
-        print(f"{GREEN}# Result: {a} {op_name} {b} = {format_result(result)}{RESET}")
-        calc_history.append(f"{a} {op_name} {b} = {format_result(result)}")
+        display = format_result(result)
+        print(f"{GREEN}# Result: {a} {op_name} {b} = {display}{RESET}")
+        calc_history.append(f"{a} {op_name} {b} = {display}")
     except ZeroDivisionError:
         print(f"{RED}# Error: Cannot divide by zero!{RESET}")
     except Exception as e:
@@ -306,27 +379,29 @@ def demo_mode():
 def handle_command(cmd):
     """Handle user commands and operations."""
     global angle_mode, sci_mode
-    if cmd == '1': # Addition
+    cmd_stripped = cmd.strip()
+    cmd_lower = cmd_stripped.lower()
+    if cmd_lower == '1': # Addition
         a, b = get_input()
         if a is not None:
             basic_operation('+', a, b, lambda: a + b)
-    elif cmd == '2': # Subtraction
+    elif cmd_lower == '2': # Subtraction
         a, b = get_input()
         if a is not None:
             basic_operation('-', a, b, lambda: a - b)
-    elif cmd == '3': # Multiplication
+    elif cmd_lower == '3': # Multiplication
         a, b = get_input()
         if a is not None:
             basic_operation('*', a, b, lambda: a * b)
-    elif cmd == '4': # Division
+    elif cmd_lower == '4': # Division
         a, b = get_input()
         if a is not None:
             basic_operation('/', a, b, lambda: a / b)
-    elif cmd == '5': # Exponentiation
+    elif cmd_lower == '5': # Exponentiation
         a, b = get_input()
         if a is not None:
             basic_operation('^', a, b, lambda: safe_pow(a, b))
-    elif cmd == '6': # Basic Mode
+    elif cmd_lower == '6': # Basic Mode
         print(f"{CYAN}=== BASIC CALCULATOR MODE ==={RESET}")
         print("# Select operation: [1]+ [2]- [3]* [4]/ [5]^ [back] Return :")
         while True:
@@ -335,13 +410,13 @@ def handle_command(cmd):
             except (KeyboardInterrupt, EOFError):
                 print()
                 break
-            if sub_cmd == 'back':
+            if sub_cmd.lower() == 'back':
                 break
             elif sub_cmd in ['1', '2', '3', '4', '5']:
                 handle_command(sub_cmd)
             else:
                 print(f"{RED}# Invalid option. Use 1-5 or 'back'{RESET}")
-    elif cmd == '7': # Expression Mode
+    elif cmd_lower == '7': # Expression Mode
         print(f"{CYAN}=== EXPRESSION CALCULATOR MODE ==={RESET}")
         print("# Enter mathematical expressions (type 'back' to return):")
         while True:
@@ -353,7 +428,7 @@ def handle_command(cmd):
             if expr.lower() == 'back':
                 break
             evaluate_expression(expr)
-    elif cmd == '8': # Scientific Mode
+    elif cmd_lower == '8': # Scientific Mode
         print(f"{CYAN}=== SCIENTIFIC CALCULATOR MODE ==={RESET}")
         print("# Advanced functions available. Type '?' for help or 'back' to return:")
         while True:
@@ -370,40 +445,40 @@ def handle_command(cmd):
                     print(f"{CYAN}- {v}{RESET}")
             else:
                 evaluate_expression(expr)
-    elif cmd == 'h': # History
+    elif cmd_lower == 'h': # History
         if not calc_history:
             print(f"{YELLOW}# No calculation history yet.{RESET}")
         else:
             print(f"{GREEN}=== CALCULATION HISTORY ==={RESET}")
             for i, h in enumerate(calc_history, 1):
                 print(f"{CYAN}{i:2d}. {h}{RESET}")
-    elif cmd == 'c': # Clear History
+    elif cmd_lower == 'c': # Clear History
         calc_history.clear()
         print(f"{GREEN}# History cleared.{RESET}")
-    elif cmd == 'cl': # Clear Screen
-        os.system('cls' if os.name == 'nt' else 'clear')
+    elif cmd_lower == 'cl': # Clear Screen
+        clear_screen()
         print_banner()
-    elif cmd == '?': # Help
+    elif cmd_lower == '?': # Help
         print(f"{GREEN}=== AVAILABLE FUNCTIONS ==={RESET}")
         for k, v in suggestions.items():
             print(f"{CYAN}- {v}{RESET}")
-    elif cmd == 'm': # Toggle Angle Mode
+    elif cmd_lower == 'm': # Toggle Angle Mode
         angle_mode = 'degrees' if angle_mode == 'radians' else 'radians'
         print(f"{GREEN}# Angle mode set to: {YELLOW}{angle_mode}{RESET}")
-    elif cmd == 's': # Toggle Scientific Notation
+    elif cmd_lower == 's': # Toggle Scientific Notation
         sci_mode = not sci_mode
         print(f"{GREEN}# Scientific notation: {YELLOW}{'ON' if sci_mode else 'OFF'}{RESET}")
-    elif cmd == 'demo': # Demo Mode
+    elif cmd_lower == 'demo': # Demo Mode
         demo_mode()
-    elif cmd == 'x': # Exit
+    elif cmd_lower == 'x': # Exit
         print(f"{CYAN}# Exiting Calculator. See you next time. Goodbye! :){RESET}")
         return False
     else: # Treat as expression
-        evaluate_expression(cmd)
+        evaluate_expression(cmd_stripped)
     return True
 def main():
     """Main calculator function."""
-    os.system('cls' if os.name == 'nt' else 'clear')
+    clear_screen()
     print_banner()
     print(f"{GREEN}# Calculator started successfully! All features available.{RESET}")
     print(f"{YELLOW}# Current settings: Angle mode = {angle_mode}, Scientific notation = {'ON' if sci_mode else 'OFF'}{RESET}\n")
