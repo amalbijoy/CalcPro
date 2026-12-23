@@ -23,6 +23,8 @@ sqrt(16) + 2^3
 sin(90)
 log10(1000)
 pi * 2
+2 x exp(1)
+pow(2, 3) % 5
 (sqrt(16) + 2^3) / factorial(3)
 ```
 
@@ -30,9 +32,9 @@ pi * 2
 
 ## Safety and validation
 
-Expression evaluation is guarded by AST validation rather than unrestricted `eval`.
+CalcPro evaluates a restricted set of mathematical operations directly from the Python syntax tree.
 
-The current evaluator also applies:
+The evaluator enforces these limits.
 
 - Maximum expression length: `500` characters
 - Maximum AST node count: `200`
@@ -40,7 +42,8 @@ The current evaluator also applies:
 - Numeric constants only
 - Named functions/constants must come from the allowlist
 - Function calls are limited to positional arguments and at most two arguments
-- Python built-ins are disabled in the final evaluation environment
+- Factorials accept whole numbers from 0 to 1,000
+- Both `^` and `pow` check the exponent magnitude and estimated result size before exponentiation
 
 These controls reduce the risk of pathological or unintended expressions, but the application should still be treated as a local calculator rather than a security sandbox.
 
