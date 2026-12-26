@@ -120,16 +120,24 @@ def get_input():
         print()
         return None, None
 
+def _is_tangent_pole(x, degrees):
+    if degrees:
+        return x % 180 == 90
+    # Remainders can drift for expressions such as 11*pi/2. Rebuild the
+    # nearest quarter turn and compare exactly to keep adjacent floats valid.
+    # Beyond this range consecutive floats can be a whole radian apart.
+    if not isinstance(x, float) or abs(x) >= 2**52 or not math.isfinite(x):
+        return False
+    quarter_turn = math.pi / 2
+    turns = round(x / quarter_turn)
+    return turns % 2 == 1 and x == turns * quarter_turn
+
 def wrap_trig(fn):
     """Wrap trigonometric functions to handle degree/radian mode."""
     def evaluate(x):
         degrees = angle_mode == 'degrees'
-        if fn is math.tan:
-            # Test the input before conversion. A tolerance would also reject
-            # valid angles on either side of a pole.
-            period = 180 if degrees else math.pi
-            if x % period == period / 2:
-                raise ValueError("Tangent is undefined at this angle.")
+        if fn is math.tan and _is_tangent_pole(x, degrees):
+            raise ValueError("Tangent is undefined at this angle.")
         return fn(math.radians(x) if degrees else x)
 
     return evaluate

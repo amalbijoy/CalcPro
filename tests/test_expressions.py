@@ -77,7 +77,7 @@ class ExpressionTests(unittest.TestCase):
     def test_tangent_poles_report_an_error_without_adding_history(self):
         for mode, inputs in [
             ("degrees", ["90", "-90", "270", "450", "45+45"]),
-            ("radians", ["pi/2", "-pi/2", "3*pi/2"]),
+            ("radians", ["pi/2", "-pi/2", "3*pi/2", "11*pi/2", "-13*pi/2", "99*pi/2"]),
         ]:
             for angle in inputs:
                 with self.subTest(mode=mode, angle=angle), patch.object(calc, "angle_mode", mode):
@@ -94,6 +94,12 @@ class ExpressionTests(unittest.TestCase):
             self.assertAlmostEqual(calc.evaluate_expression("sin(90)"), 1)
         with patch.object(calc, "angle_mode", "radians"):
             self.assertAlmostEqual(calc.evaluate_expression("tan(90)"), math.tan(90))
+
+    def test_radian_tangent_keeps_close_and_large_values(self):
+        with patch.object(calc, "angle_mode", "radians"):
+            for x in (11 * math.pi / 2 - 1e-12, 11 * math.pi / 2 + 1e-12, 1e20):
+                with self.subTest(x=x):
+                    self.assertEqual(calc.evaluate_expression(f"tan({x!r})"), math.tan(x))
 
     def test_inverse_angles(self):
         with patch.object(calc, "angle_mode", "degrees"):
