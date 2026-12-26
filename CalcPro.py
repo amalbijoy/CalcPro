@@ -122,7 +122,17 @@ def get_input():
 
 def wrap_trig(fn):
     """Wrap trigonometric functions to handle degree/radian mode."""
-    return lambda x: fn(math.radians(x)) if angle_mode == 'degrees' else fn(x)
+    def evaluate(x):
+        degrees = angle_mode == 'degrees'
+        if fn is math.tan:
+            # Test the input before conversion. A tolerance would also reject
+            # valid angles on either side of a pole.
+            period = 180 if degrees else math.pi
+            if x % period == period / 2:
+                raise ValueError("Tangent is undefined at this angle.")
+        return fn(math.radians(x) if degrees else x)
+
+    return evaluate
 
 def wrap_inv_trig(fn):
     """Wrap inverse trigonometric functions to return degrees or radians."""

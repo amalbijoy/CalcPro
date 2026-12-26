@@ -74,6 +74,27 @@ class ExpressionTests(unittest.TestCase):
         with patch("builtins.input", side_effect=["2.5", "1e-2"]):
             self.assertEqual(calc.get_input(), (2.5, 0.01))
 
+    def test_tangent_poles_report_an_error_without_adding_history(self):
+        for mode, inputs in [
+            ("degrees", ["90", "-90", "270", "450", "45+45"]),
+            ("radians", ["pi/2", "-pi/2", "3*pi/2"]),
+        ]:
+            for angle in inputs:
+                with self.subTest(mode=mode, angle=angle), patch.object(calc, "angle_mode", mode):
+                    with redirect_stdout(io.StringIO()) as output:
+                        self.assertIsNone(calc.evaluate_expression(f"tan({angle})"))
+                    self.assertIn("undefined", output.getvalue().lower())
+                    self.assertEqual(calc.calc_history, [])
+
+    def test_tangent_preserves_valid_angles_near_poles(self):
+        with patch.object(calc, "angle_mode", "degrees"):
+            self.assertGreater(calc.evaluate_expression("tan(89.999999)"), 0)
+            self.assertLess(calc.evaluate_expression("tan(90.000001)"), 0)
+            self.assertAlmostEqual(calc.evaluate_expression("tan(45)"), 1)
+            self.assertAlmostEqual(calc.evaluate_expression("sin(90)"), 1)
+        with patch.object(calc, "angle_mode", "radians"):
+            self.assertAlmostEqual(calc.evaluate_expression("tan(90)"), math.tan(90))
+
     def test_inverse_angles(self):
         with patch.object(calc, "angle_mode", "degrees"):
             self.assertAlmostEqual(calc.evaluate_expression("asin(0.5)"), 30)
