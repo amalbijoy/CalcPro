@@ -48,6 +48,32 @@ class ExpressionTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(calc.normalize_multiplication(raw), expected)
 
+    def test_compact_hex_multiplication(self):
+        for expr, expected in [
+            ("2x0x10", 32), ("2X0Xff", 510), ("0xFFx2", 510),
+            ("0x2x0x3", 6), ("2x0x10x2", 64), ("0xFF x -2", -510),
+            ("10x2", 20), ("2x0.0x2", 0), ("2 x exp(0)", 2),
+        ]:
+            with self.subTest(expr=expr):
+                self.assertEqual(calc.evaluate_expression(expr), expected)
+
+    def test_large_integer_arithmetic_in_basic_and_expression_modes(self):
+        large = 2**53 + 1
+        for command, op, a, b, expected in [
+            ("1", "+", large, 2, large + 2),
+            ("2", "-", large, large - 1, 1),
+            ("3", "*", -large, 2, -2 * large),
+            ("4", "/", large * 3, 3, large),
+            ("4", "/", 5, 2, 2.5),
+            ("5", "^", large, 1, large),
+        ]:
+            with self.subTest(command=command), patch("builtins.input", side_effect=[str(a), str(b)]):
+                calc.handle_command(command)
+                self.assertEqual(calc.calc_history[-1], f"{a} {op} {b} = {expected}")
+                self.assertEqual(calc.evaluate_expression(f"({a}){op}{b}"), expected)
+        with patch("builtins.input", side_effect=["2.5", "1e-2"]):
+            self.assertEqual(calc.get_input(), (2.5, 0.01))
+
     def test_inverse_angles(self):
         with patch.object(calc, "angle_mode", "degrees"):
             self.assertAlmostEqual(calc.evaluate_expression("asin(0.5)"), 30)

@@ -89,17 +89,29 @@ def clear_screen():
     else:
         print("\033[2J\033[H", end="", flush=True)
 
+def _read_number(prompt):
+    text = input(prompt)
+    try:
+        return int(text, 10)
+    except ValueError:
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("Expected a finite number")
+        return value
+
+def _divide(a, b):
+    # Keep an exact integral quotient even beyond floating-point precision.
+    if isinstance(a, int) and isinstance(b, int):
+        quotient, remainder = divmod(a, b)
+        if remainder == 0:
+            return quotient
+    return a / b
+
 def get_input():
     """Get two numbers from user with error handling."""
     try:
-        a = float(input(f"{YELLOW}# Enter First Number: {RESET}"))
-        if not math.isfinite(a):
-            print(f"{RED}# Invalid input. Please enter finite numeric values!{RESET}")
-            return None, None
-        b = float(input(f"{YELLOW}# Enter Second Number: {RESET}"))
-        if not math.isfinite(b):
-            print(f"{RED}# Invalid input. Please enter finite numeric values!{RESET}")
-            return None, None
+        a = _read_number(f"{YELLOW}# Enter First Number: {RESET}")
+        b = _read_number(f"{YELLOW}# Enter Second Number: {RESET}")
         return a, b
     except ValueError:
         print(f"{RED}# Invalid input. Please enter numeric values!{RESET}")
@@ -211,12 +223,15 @@ def safe_pow(base, exp, mod=None):
 def normalize_multiplication(expr):
     """Replace standalone multiplication 'x' without breaking identifiers or hex literals."""
     def _replace(match):
-        if match.group(1) is not None:
-            return match.group(1)
+        if match["hex"] is not None:
+            return match["hex"] + ("*" if match["multiply"] else "")
         return "*"
 
+    # Consume the entire hex operand and any following multiplication sign.
+    # A preceding x may itself be an operator, as in 2x0x10x2.
     pattern = (
-        r'((?<![0-9a-zA-Z_.])0[xX](?=[0-9a-fA-F+\-]|\s+[+\-]))'
+        r'(?P<hex>(?<![0-9.])0[xX](?:[0-9a-fA-F]+|(?=\s*[+\-])))'
+        r'(?P<multiply>\s*[xX]\s*(?=[0-9a-zA-Z.(+\-]))?'
         r'|(?<=[0-9)])\s*[xX]\s*(?=[0-9a-zA-Z.(+\-])'
         r'|(?<=[0-9a-zA-Z_)])\s+[xX]\s+(?=[a-zA-Z0-9.(+\-])'
     )
@@ -234,7 +249,7 @@ def safe_eval(expr, allowed_names, max_depth=50, max_nodes=200):
         ast.Add: operator.add,
         ast.Sub: operator.sub,
         ast.Mult: operator.mul,
-        ast.Div: operator.truediv,
+        ast.Div: _divide,
         ast.FloorDiv: operator.floordiv,
         ast.Mod: operator.mod,
         ast.Pow: safe_pow,
@@ -396,7 +411,7 @@ def handle_command(cmd):
     elif cmd_lower == '4': # Division
         a, b = get_input()
         if a is not None:
-            basic_operation('/', a, b, lambda: a / b)
+            basic_operation('/', a, b, lambda: _divide(a, b))
     elif cmd_lower == '5': # Exponentiation
         a, b = get_input()
         if a is not None:
