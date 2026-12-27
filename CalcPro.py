@@ -136,6 +136,13 @@ def wrap_trig(fn):
     """Wrap trigonometric functions to handle degree/radian mode."""
     def evaluate(x):
         degrees = angle_mode == 'degrees'
+        if degrees:
+            # Reduce before converting to radians. Converting a large integer
+            # to float first can discard the entire angle after full turns.
+            if isinstance(x, int):
+                x = (x + 180) % 360 - 180
+            else:
+                x = math.remainder(x, 360.0)
         if fn is math.tan and _is_tangent_pole(x, degrees):
             raise ValueError("Tangent is undefined at this angle.")
         return fn(math.radians(x) if degrees else x)
@@ -241,14 +248,16 @@ def safe_pow(base, exp, mod=None):
 def normalize_multiplication(expr):
     """Replace standalone multiplication 'x' without breaking identifiers or hex literals."""
     def _replace(match):
-        if match["hex"] is not None:
-            return match["hex"] + ("*" if match["multiply"] else "")
+        if match["literal"] is not None:
+            return match["literal"] + ("*" if match["multiply"] else "")
         return "*"
 
-    # Consume the entire hex operand and any following multiplication sign.
-    # A preceding x may itself be an operator, as in 2x0x10x2.
+    # Match whole operands before looking for a following multiplication
+    # sign. The zero in 1e0x2 ends an exponent, but 2x0x10 starts a hex operand.
     pattern = (
-        r'(?P<hex>(?<![0-9.])0[xX](?:[0-9a-fA-F]+|(?=\s*[+\-])))'
+        r'(?<![0-9.])(?P<literal>'
+        r'0[xX](?:[0-9a-fA-F]+|(?=\s*[+\-]))'
+        r'|(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)[eE][+\-]?[0-9]+)'
         r'(?P<multiply>\s*[xX]\s*(?=[0-9a-zA-Z.(+\-]))?'
         r'|(?<=[0-9)])\s*[xX]\s*(?=[0-9a-zA-Z.(+\-])'
         r'|(?<=[0-9a-zA-Z_)])\s+[xX]\s+(?=[a-zA-Z0-9.(+\-])'
