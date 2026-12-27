@@ -48,6 +48,15 @@ class ExpressionTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(calc.normalize_multiplication(raw), expected)
 
+    def test_multiply_after_scientific_notation(self):
+        for expression, expected in [
+            ("1.5e0x2", 3), ("1e-0x2", 2), (".5E+0X4", 2), ("3.e0x-2", -6),
+            ("2x1e0x0x10", 32), ("1e0xexp(0)", 1), ("5e-2x2e+1", 1),
+            ("0x1e0x2", 960), ("1.5e0 x 2", 3),
+        ]:
+            with self.subTest(expression=expression):
+                self.assertAlmostEqual(calc.evaluate_expression(expression), expected)
+
     def test_compact_hex_multiplication(self):
         for expr, expected in [
             ("2x0x10", 32), ("2X0Xff", 510), ("0xFFx2", 510),
@@ -85,6 +94,17 @@ class ExpressionTests(unittest.TestCase):
                         self.assertIsNone(calc.evaluate_expression(f"tan({angle})"))
                     self.assertIn("undefined", output.getvalue().lower())
                     self.assertEqual(calc.calc_history, [])
+
+    def test_degree_angles_reduce_full_turns_before_float_conversion(self):
+        with patch.object(calc, "angle_mode", "degrees"):
+            for expression, expected in [
+                ("cos(360*10^18)", 1), ("tan(360*10^18+45)", 1),
+                ("sin(-360*10^18-30)", -0.5), ("sin(360*10^400+90)", 1),
+                ("cos(3.6e20)", 1), ("sin(1e-20)", math.radians(1e-20)),
+            ]:
+                with self.subTest(expression=expression):
+                    self.assertTrue(math.isclose(calc.evaluate_expression(expression), expected))
+            self.assertIsNone(calc.evaluate_expression("tan(360*10^18+90)"))
 
     def test_tangent_preserves_valid_angles_near_poles(self):
         with patch.object(calc, "angle_mode", "degrees"):
